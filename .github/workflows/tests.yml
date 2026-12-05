@@ -67,7 +67,14 @@ jobs:
         run: |
           if [[ -f Formula/apple-cli.rb ]]; then brew trust --formula computer-mcp/tap/apple-cli; fi
           if [[ -f Casks/computer-mcp.rb ]]; then brew trust --cask computer-mcp/tap/computer-mcp; fi
-      - run: brew test-bot --only-tap-syntax --tap=computer-mcp/tap
+      - name: Check tap syntax and style on Apple Silicon
+        if: matrix.os == 'xcode-27'
+        run: brew test-bot --only-tap-syntax --tap=computer-mcp/tap
+      - name: Check tap syntax and audit on Intel
+        if: matrix.os == 'macos-15-intel'
+        run: |
+          brew test-bot --only-tap-syntax --stable --tap=computer-mcp/tap
+          brew audit --except=installed --tap=computer-mcp/tap
       - name: Test Apple CLI formula
         if: matrix.os == 'xcode-27' && hashFiles('Formula/apple-cli.rb') != ''
         run: |
