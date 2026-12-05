@@ -63,10 +63,13 @@ jobs:
           done
           if ! git diff --cached --quiet; then git commit -m 'Stage distribution candidate'; fi
       - run: python3 -B -m unittest discover -s tests
-      - name: Trust reviewed packages
+      - name: Trust reviewed packages and fetch the cask
         run: |
           if [[ -f Formula/apple-cli.rb ]]; then brew trust --formula computer-mcp/tap/apple-cli; fi
-          if [[ -f Casks/computer-mcp.rb ]]; then brew trust --cask computer-mcp/tap/computer-mcp; fi
+          if [[ -f Casks/computer-mcp.rb ]]; then
+            brew trust --cask computer-mcp/tap/computer-mcp
+            brew fetch --cask computer-mcp/tap/computer-mcp
+          fi
       - name: Check tap syntax and style on Apple Silicon
         if: matrix.os == 'xcode-27'
         run: brew test-bot --only-tap-syntax --tap=computer-mcp/tap
