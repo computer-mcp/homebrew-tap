@@ -1,0 +1,44 @@
+{
+  "allow_prereleases": false,
+  "assets": {
+    "Computer-MCP-0.1.1-AppNotary.json": {
+      "sha256": "30fc4daf9a72f1264012310738e2847dae66d4e14be3285fcf48fb9a3a36b3a7",
+      "size": 98,
+      "url": "https://github.com/computer-mcp/computer-mcp/releases/download/v0.1.1/Computer-MCP-0.1.1-AppNotary.json"
+    },
+    "Computer-MCP-0.1.1-DMGNotary.json": {
+      "sha256": "36b94baf35bd2f14d3e3bb42283f0aff4bad19141316213a3eb2d8826b714ee1",
+      "size": 98,
+      "url": "https://github.com/computer-mcp/computer-mcp/releases/download/v0.1.1/Computer-MCP-0.1.1-DMGNotary.json"
+    },
+    "Computer-MCP-0.1.1-universal-ArtifactProvenance.json": {
+      "sha256": "b7cdac8889f677532c837c8b2ab8b8b2f62350fa89e76f30e382d73075154aca",
+      "size": 988,
+      "url": "https://github.com/computer-mcp/computer-mcp/releases/download/v0.1.1/Computer-MCP-0.1.1-universal-ArtifactProvenance.json"
+    },
+    "Computer-MCP-0.1.1-universal.dmg": {
+      "sha256": "d767af17baf8d52be5ffe784e49e74747fb302a2fe7a464ccbb8ca93a8a7e825",
+      "size": 83395163,
+      "url": "https://github.com/computer-mcp/computer-mcp/releases/download/v0.1.1/Computer-MCP-0.1.1-universal.dmg"
+    },
+    "SHA256SUMS": {
+      "sha256": "ac4786db39caeaada7acf4bc30c615f9ae59f2b795a6ca12e794816a085278ed",
+      "size": 1002,
+      "url": "https://github.com/computer-mcp/computer-mcp/releases/download/v0.1.1/SHA256SUMS"
+    },
+    "release.json": {
+      "sha256": "0ad38efc73852cd788b9bc08362e17dfa9395dde04fb42182f76eec455ba4cc1",
+      "size": 321,
+      "url": "https://github.com/computer-mcp/computer-mcp/releases/download/v0.1.1/release.json"
+    }
+  },
+  "kind": "cask",
+  "macos_symbol": "sonoma",
+  "minimum_macos": "14",
+  "name": "computer-mcp",
+  "release_id": 470414018,
+  "repository": "computer-mcp/computer-mcp",
+  "source_commit": "4a7947510e88889e4a56e39b08d575b9ca412dd1",
+  "tag": "v0.1.1",
+  "version": "0.1.1"
+}
