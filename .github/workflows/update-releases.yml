@@ -20,7 +20,18 @@ jobs:
     timeout-minutes: 20
     outputs:
       changed: ${{ steps.releases.outputs.changed }}
+      on-default-branch: ${{ steps.branch.outputs.on-default-branch }}
     steps:
+      - name: Check whether this run is on the default branch
+        id: branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo 'on-default-branch=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'on-default-branch=false' >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -76,7 +87,8 @@ jobs:
       pull-requests: read
 
   propose:
-    needs: [stage, verify]
+    if: needs.discover.outputs.on-default-branch == 'true'
+    needs: [discover, stage, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
