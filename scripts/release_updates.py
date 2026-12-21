@@ -93,55 +93,11 @@ def verify_identity(current, candidate):
 
 
 def asset_names(name, version):
-    if name == "apple-cli":
-        package = f"apple-cli-{version}-macos-arm64"
-        return [package + suffix for suffix in (".tar.gz", ".tar.gz.sha256", ".provenance.json", ".verification.json")]
     if name == "computer-mcp":
         return [f"Computer-MCP-{version}-universal.dmg", "SHA256SUMS", "release.json",
                 f"Computer-MCP-{version}-universal-ArtifactProvenance.json",
                 f"Computer-MCP-{version}-AppNotary.json", f"Computer-MCP-{version}-DMGNotary.json"]
     raise ValueError("No acceptance contract for this product")
-
-
-def accepted_release_run(repository, ci, commit):
-    require(ci["repository"] == repository, "Acceptance belongs to another repository")
-    require(re.fullmatch(r"[1-9][0-9]*", str(ci["run_id"]), re.ASCII), "Invalid acceptance run")
-    require(re.fullmatch(r"[1-9][0-9]*", str(ci["run_attempt"]), re.ASCII), "Invalid acceptance attempt")
-    endpoint = f"repos/{repository}/actions/runs/{ci['run_id']}"
-    run = api(endpoint)
-    require(run["status"] == "completed" and run["conclusion"] == "success", "Release workflow is not accepted")
-    require(run["head_sha"] == commit and run["path"] == ".github/workflows/release.yml", "Acceptance workflow identity mismatch")
-    require(run["run_attempt"] >= int(ci["run_attempt"]), "Acceptance attempt mismatch")
-    require(ci["run_url"] == run["html_url"], "Acceptance URL mismatch")
-    attempt = api(f"{endpoint}/attempts/{ci['run_attempt']}")
-    require(attempt["head_sha"] == commit and attempt["path"] == run["path"] and str(attempt["run_attempt"]) == str(ci["run_attempt"]), "Acceptance build attempt identity mismatch")
-    jobs = api(f"{endpoint}/attempts/{ci['run_attempt']}/jobs?per_page=100")["jobs"]
-    builds = [job for job in jobs if job["name"] == "build"]
-    require(len(builds) == 1 and builds[0]["status"] == "completed" and builds[0]["conclusion"] == "success", "Archive build attempt is not accepted")
-    return run
-
-
-def verify_apple_cli_source(source, directory, tag):
-    verifier = source / "scripts/verify-release"
-    require(verifier.is_file(), "Source release verifier is unavailable")
-    subprocess.run(["python3", "-B", str(verifier), "--directory", str(directory), "--source", str(source),
-                    "--tag", tag, "--require-verification"], check=True, timeout=180)
-
-
-def validate_apple_cli(candidate, directory):
-    repository, version, tag = candidate["repository"], candidate["version"], candidate["tag"]
-    package = f"apple-cli-{version}-macos-arm64"
-    manifest = json.loads((directory / (package + ".provenance.json")).read_text())
-    receipt = json.loads((directory / (package + ".verification.json")).read_text())
-    run = accepted_release_run(repository, receipt["ci"], candidate["source_commit"])
-    require(receipt["tested_macos"].split(".")[0] == candidate["minimum_macos"], "Review the new tested platform before updating the formula")
-    with tempfile.TemporaryDirectory(prefix="tap-release-source-") as temporary:
-        source = Path(temporary) / "source"
-        subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", tag, f"https://github.com/{repository}.git", str(source)], check=True, timeout=180)
-        require(subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == candidate["source_commit"], "Source tag changed")
-        verify_apple_cli_source(source, directory, tag)
-    candidate["binaries"] = [{"path": item["path"], "sha256": item["sha256"]} for item in manifest["binaries"] + manifest["swift_runtime_libraries"]]
-    candidate["acceptance_run"] = run["html_url"]
 
 
 def validate_computer_mcp(candidate, directory):
@@ -190,10 +146,7 @@ def prepare(output):
             for asset, record in candidate["assets"].items():
                 file = directory / asset
                 require(file.stat().st_size == record["size"] and digest(file) == record["sha256"], "Downloaded release asset differs from GitHub's digest")
-            if name == "apple-cli":
-                validate_apple_cli(candidate, directory)
-            else:
-                validate_computer_mcp(candidate, directory)
+            validate_computer_mcp(candidate, directory)
         updates.append(candidate)
     output.mkdir(parents=True, exist_ok=True)
     (output / "updates.json").write_text(json.dumps(updates, indent=2, sort_keys=True) + "\n")
@@ -207,23 +160,22 @@ def stage(directory):
     for candidate in json.loads((directory / "updates.json").read_text()):
         name, kind = candidate["name"], candidate["kind"]
         version_key(candidate["version"])
-        require((name, kind) in {( "apple-cli", "formula"), ("computer-mcp", "cask")}, "Unreviewed distribution")
+        require((name, kind) == ("computer-mcp", "cask"), "Unreviewed distribution")
         require(re.fullmatch(r"[a-z][a-z0-9_]*", candidate["macos_symbol"]), "Invalid macOS symbol")
         floor = subprocess.check_output(["brew", "ruby", "-e", 'require "macos_version"; puts MacOSVersion::SYMBOLS.fetch(ARGV.fetch(0).to_sym)', "--", candidate["macos_symbol"]], text=True, timeout=30).strip()
         require(floor.split(".")[0] == candidate["minimum_macos"], "Homebrew platform floor does not match its reviewed policy")
         asset = asset_names(name, candidate["version"])[0]
         record = candidate["assets"][asset]
-        destination = ROOT / ("Formula" if kind == "formula" else "Casks") / f"{name}.rb"
+        destination = ROOT / "Casks" / f"{name}.rb"
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
             package = f"computer-mcp/tap/{name}"
-            subprocess.run(["brew", "trust", f"--{kind}", package], check=True, timeout=30)
-            bump = ["brew", f"bump-{kind}-pr", "--write-only", "--no-audit"]
-            # Homebrew infers the formula version from the archive URL.
-            if kind == "cask":
-                bump.append(f"--version={candidate['version']}")
-            bump.extend([f"--url={record['url']}", f"--sha256={record['sha256']}", package])
-            subprocess.run(bump, check=True, timeout=600)
+            subprocess.run(["brew", "trust", "--cask", package], check=True, timeout=30)
+            subprocess.run(
+                ["brew", "bump-cask-pr", "--write-only", "--no-audit", f"--version={candidate['version']}",
+                 f"--url={record['url']}", f"--sha256={record['sha256']}", package],
+                check=True, timeout=600,
+            )
         else:
             template = (ROOT / "scripts/templates" / f"{name}.rb.in").read_text()
             for key, value in {"URL": record["url"], "VERSION": candidate["version"], "SHA256": record["sha256"], "MACOS_SYMBOL": candidate["macos_symbol"]}.items():
@@ -232,6 +184,19 @@ def stage(directory):
         metadata = ROOT / "Metadata" / f"{name}.json"
         metadata.parent.mkdir(parents=True, exist_ok=True)
         metadata.write_text(json.dumps(candidate, indent=2, sort_keys=True) + "\n")
+
+
+def validate_layout():
+    sources = json.loads((ROOT / "release-sources.json").read_text())
+    reviewed = {source["name"] for source in sources if source["kind"] == "cask"}
+    casks_path = ROOT / "Casks"
+    metadata_path = ROOT / "Metadata"
+    casks = {file.relative_to(casks_path) for file in casks_path.rglob("*.rb")}
+    metadata = {file.relative_to(metadata_path) for file in metadata_path.rglob("*.json")}
+    require(not any((ROOT / "Formula").rglob("*.rb")), "Unreviewed formula in tap")
+    require(casks <= {Path(f"{name}.rb") for name in reviewed}, "Unreviewed cask in tap")
+    require(metadata == {file.with_suffix(".json") for file in casks}, "Each cask must have matching metadata")
+    print(f"Validated tap layout with {len(casks)} casks")
 
 
 def check():
@@ -256,7 +221,7 @@ def propose(branch, root=ROOT):
     existing = git(root, "ls-remote", "origin", f"refs/heads/{branch}").decode().split()
     fields = git(root, "diff-index", "--cached", "--no-renames", "-z", "HEAD").decode().split("\0")
     changes = [(header[1:].split(), path) for header, path in zip(fields[0:-1:2], fields[1::2])]
-    require(all(path.split("/")[0] in ("Formula", "Casks", "Metadata") for _, path in changes), "Only distribution files may be proposed")
+    require(all(path.split("/")[0] in ("Casks", "Metadata") for _, path in changes), "Only distribution files may be proposed")
     updates = []
     for (_, _, _, blob, status), path in changes:
         if status != "D" and path.startswith("Metadata/"):
@@ -298,7 +263,7 @@ def propose(branch, root=ROOT):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("prepare", "stage", "check", "propose"))
+    parser.add_argument("mode", choices=("prepare", "stage", "validate-layout", "check", "propose"))
     parser.add_argument("--directory", type=Path, default=ROOT / ".candidate")
     parser.add_argument("--branch", default="automation/distribution-updates")
     options = parser.parse_args()
@@ -306,6 +271,8 @@ def main():
         prepare(options.directory.resolve())
     elif options.mode == "stage":
         stage(options.directory.resolve())
+    elif options.mode == "validate-layout":
+        validate_layout()
     elif options.mode == "propose":
         propose(options.branch)
     else:

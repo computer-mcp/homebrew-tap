@@ -1,19 +1,20 @@
 # Contributing
 
 Product repositories own published releases and acceptance records. This tap
-owns installation templates in `scripts/templates/` and accepted distribution
-inputs in `Metadata/`. Formulae and casks belong in `Formula/` and `Casks/`.
+owns the installation template in `scripts/templates/` and accepted distribution
+inputs in `Metadata/`. The generated cask belongs in `Casks/`.
 
-Run the updater tests and Homebrew syntax checks before opening a pull request:
+Run the updater tests, layout check and workflow lint before opening a pull request.
 
 ```sh
 python3 -B -m unittest discover -s tests
-brew test-bot --only-tap-syntax --tap=computer-mcp/tap
+python3 -B scripts/release_updates.py validate-layout
 actionlint
 ```
 
-CI runs the Homebrew checks and verifies published package installations on
-macOS. Its `validate` aggregate requires every `test-bot` matrix result to pass.
+When the cask is present, also run `brew test-bot --only-tap-syntax --tap=computer-mcp/tap`.
+CI runs the Homebrew checks and verifies cask installation on macOS when the
+cask is present. Its `validate` aggregate requires every `test-bot` matrix result to pass.
 Release candidate verification preserves active runs and does not use caches.
 Source policy checks run separately, including after pull request title edits.
 

@@ -1,13 +1,5 @@
 [
   {
-    "name": "apple-cli",
-    "repository": "computer-mcp/apple-cli",
-    "kind": "formula",
-    "allow_prereleases": true,
-    "minimum_macos": "27",
-    "macos_symbol": "golden_gate"
-  },
-  {
     "name": "computer-mcp",
     "repository": "computer-mcp/computer-mcp",
     "kind": "cask",
