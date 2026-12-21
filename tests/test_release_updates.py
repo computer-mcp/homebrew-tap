@@ -21,38 +21,14 @@ def release(version, *, draft=False):
     return {"tag_name": "v" + version, "draft": draft, "published_at": None if draft else "2026-01-01T00:00:00Z", "prerelease": "-" in version}
 
 
-class AppleCLISourceVerifierTests(unittest.TestCase):
-    def test_runs_the_verifier_from_the_release_source(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source = root / "source"
-            verifier = source / "scripts/verify-release"
-            verifier.parent.mkdir(parents=True)
-            verifier.write_text(
-                "import json, sys\n"
-                "from pathlib import Path\n"
-                "directory = Path(sys.argv[sys.argv.index('--directory') + 1])\n"
-                "(directory / 'invocation.json').write_text(json.dumps(sys.argv[1:]))\n"
-            )
-            directory = root / "assets"
-            directory.mkdir()
-
-            updates.verify_apple_cli_source(source, directory, "v0.1.0-alpha.5")
-
-            self.assertEqual(json.loads((directory / "invocation.json").read_text()), [
-                "--directory", str(directory), "--source", str(source), "--tag", "v0.1.0-alpha.5",
-                "--require-verification",
-            ])
-
-
 class EmptyDistributionTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.sources = json.loads((updates.ROOT / "release-sources.json").read_text())
+        self.source, = json.loads((updates.ROOT / "release-sources.json").read_text())
         self.templates = updates.ROOT / "scripts/templates"
-        (self.root / "release-sources.json").write_text(json.dumps(self.sources))
+        (self.root / "release-sources.json").write_text(json.dumps([self.source]))
         root = patch.object(updates, "ROOT", self.root)
         root.start()
         self.addCleanup(root.stop)
@@ -71,16 +47,15 @@ class EmptyDistributionTests(unittest.TestCase):
                      patch.object(updates, "api") as api, \
                      patch.dict(os.environ, {"GITHUB_OUTPUT": str(github_output)}), redirect_stdout(output):
                     updates.prepare(directory)
-                self.assertEqual(request.call_args_list, [
-                    call(["gh", "api", "--paginate", "--slurp", f"repos/{source['repository']}/releases?per_page=100"], text=True, timeout=120)
-                    for source in self.sources
-                ])
+                request.assert_called_once_with(
+                    ["gh", "api", "--paginate", "--slurp", "repos/computer-mcp/computer-mcp/releases?per_page=100"],
+                    text=True, timeout=120,
+                )
                 download.assert_not_called()
                 api.assert_not_called()
                 self.assertEqual(json.loads((directory / "updates.json").read_text()), [])
                 self.assertEqual(github_output.read_text(), "changed=false\n")
-                for source in self.sources:
-                    self.assertIn(f"No eligible published release for {source['repository']}", output.getvalue())
+                self.assertIn("No eligible published release for computer-mcp/computer-mcp", output.getvalue())
                 self.assertIn("Validated 0 distribution updates", output.getvalue())
 
     def test_discovery_failure_is_not_reported_as_no_changes(self):
@@ -109,60 +84,83 @@ class EmptyDistributionTests(unittest.TestCase):
             updates.check()
         request.assert_not_called()
 
-    def test_first_release_creates_package_and_metadata(self):
-        directory = self.root / ".candidate"
-        directory.mkdir()
+    def test_empty_tap_layout_is_valid(self):
+        updates.validate_layout()
+
+    def test_layout_requires_a_reviewed_cask_and_matching_metadata(self):
+        cask = self.root / "Casks/computer-mcp.rb"
+        cask.parent.mkdir()
+        cask.touch()
+        with self.assertRaisesRegex(ValueError, "matching metadata"):
+            updates.validate_layout()
+
+        metadata = self.root / "Metadata/computer-mcp.json"
+        metadata.parent.mkdir()
+        metadata.touch()
+        updates.validate_layout()
+
+        cask.unlink()
+        with self.assertRaisesRegex(ValueError, "matching metadata"):
+            updates.validate_layout()
+
+    def test_layout_rejects_unreviewed_packages(self):
+        for relative in ("Casks/other.rb", "Formula/other.rb"):
+            package = self.root / relative
+            package.parent.mkdir(exist_ok=True)
+            package.touch()
+            with self.subTest(path=relative), self.assertRaisesRegex(ValueError, "Unreviewed"):
+                updates.validate_layout()
+            package.unlink()
+
+    def test_first_release_creates_cask_and_metadata(self):
         templates = self.root / "scripts/templates"
         templates.mkdir(parents=True)
-        for source in self.sources:
-            with self.subTest(name=source["name"]):
-                name = source["name"]
-                (templates / f"{name}.rb.in").write_text((self.templates / f"{name}.rb.in").read_text())
-                asset = updates.asset_names(name, "0.1.0")[0]
-                url = f"https://github.com/{source['repository']}/releases/download/v0.1.0/{asset}"
-                candidate = {**source, "version": "0.1.0", "assets": {asset: {"url": url, "sha256": "a" * 64}}}
-                (directory / "updates.json").write_text(json.dumps([candidate]))
-                with patch.object(updates.subprocess, "check_output", return_value=source["minimum_macos"]), \
-                     patch.object(updates.subprocess, "run") as command:
-                    updates.stage(directory)
-                command.assert_not_called()
-                package = self.root / ("Formula" if source["kind"] == "formula" else "Casks") / f"{name}.rb"
-                self.assertTrue(package.is_file())
-                self.assertNotIn("@", package.read_text())
-                self.assertIn("0.1.0", package.read_text())
-                self.assertEqual(json.loads((self.root / "Metadata" / f"{name}.json").read_text()), candidate)
+        template = "computer-mcp.rb.in"
+        (templates / template).write_text((self.templates / template).read_text())
+        directory, candidate, record = self.write_candidate("1.0.0")
 
-    def test_existing_package_bump_uses_the_version_expected_by_homebrew(self):
+        with patch.object(updates.subprocess, "check_output", return_value=self.source["minimum_macos"]), \
+             patch.object(updates.subprocess, "run") as command:
+            updates.stage(directory)
+
+        command.assert_not_called()
+        package = (self.root / "Casks/computer-mcp.rb").read_text()
+        self.assertNotIn("@", package)
+        self.assertIn('version "1.0.0"', package)
+        self.assertIn(f'sha256 "{record["sha256"]}"', package)
+        self.assertEqual(json.loads((self.root / "Metadata/computer-mcp.json").read_text()), candidate)
+        updates.validate_layout()
+
+    def test_existing_cask_bump_uses_the_version_expected_by_homebrew(self):
+        version = "1.1.0"
+        directory, candidate, record = self.write_candidate(version)
+        package_file = self.root / "Casks/computer-mcp.rb"
+        package_file.parent.mkdir()
+        package_file.touch()
+
+        with patch.object(updates.subprocess, "check_output", return_value=self.source["minimum_macos"]), \
+             patch.object(updates.subprocess, "run") as command:
+            updates.stage(directory)
+
+        package = "computer-mcp/tap/computer-mcp"
+        self.assertEqual(command.call_args_list, [
+            call(["brew", "trust", "--cask", package], check=True, timeout=30),
+            call([
+                "brew", "bump-cask-pr", "--write-only", "--no-audit", f"--version={version}",
+                f"--url={record['url']}", f"--sha256={record['sha256']}", package,
+            ], check=True, timeout=600),
+        ])
+        self.assertEqual(json.loads((self.root / "Metadata/computer-mcp.json").read_text()), candidate)
+
+    def write_candidate(self, version):
         directory = self.root / ".candidate"
         directory.mkdir()
-        for source in self.sources:
-            name, kind = source["name"], source["kind"]
-            with self.subTest(name=name):
-                version = "0.1.0-alpha.2" if kind == "formula" else "0.1.0"
-                asset = updates.asset_names(name, version)[0]
-                url = f"https://github.com/{source['repository']}/releases/download/v{version}/{asset}"
-                sha256 = "a" * 64
-                candidate = {**source, "version": version, "assets": {asset: {"url": url, "sha256": sha256}}}
-                (directory / "updates.json").write_text(json.dumps([candidate]))
-                package_file = self.root / ("Formula" if kind == "formula" else "Casks") / f"{name}.rb"
-                package_file.parent.mkdir()
-                package_file.touch()
-
-                with patch.object(updates.subprocess, "check_output", return_value=source["minimum_macos"]), patch.object(
-                    updates.subprocess, "run"
-                ) as command:
-                    updates.stage(directory)
-
-                package = f"computer-mcp/tap/{name}"
-                version_args = [] if kind == "formula" else [f"--version={version}"]
-                self.assertEqual(command.call_args_list, [
-                    call(["brew", "trust", f"--{kind}", package], check=True, timeout=30),
-                    call([
-                        "brew", f"bump-{kind}-pr", "--write-only", "--no-audit",
-                        *version_args, f"--url={url}", f"--sha256={sha256}", package,
-                    ], check=True, timeout=600),
-                ])
-                self.assertEqual(json.loads((self.root / "Metadata" / f"{name}.json").read_text()), candidate)
+        asset = f"Computer-MCP-{version}-universal.dmg"
+        record = {"url": f"https://github.com/computer-mcp/computer-mcp/releases/download/v{version}/{asset}",
+                  "sha256": "a" * 64}
+        candidate = {**self.source, "version": version, "assets": {asset: record}}
+        (directory / "updates.json").write_text(json.dumps([candidate]))
+        return directory, candidate, record
 
 
 class ReleaseSelectionTests(unittest.TestCase):
@@ -192,7 +190,7 @@ class ReleaseSelectionTests(unittest.TestCase):
 
 class ReleaseIdentityTests(unittest.TestCase):
     def setUp(self):
-        self.current = {"repository": "computer-mcp/apple-cli", "version": "1.0.0", "release_id": 1, "tag": "v1.0.0", "source_commit": "a" * 40,
+        self.current = {"repository": "computer-mcp/computer-mcp", "version": "1.0.0", "release_id": 1, "tag": "v1.0.0", "source_commit": "a" * 40,
                         "assets": {"archive": {"sha256": "b" * 64}}}
 
     def test_matching_version_is_idempotent(self):
@@ -215,86 +213,27 @@ class ReleaseIdentityTests(unittest.TestCase):
 
 class AssetBoundaryTests(unittest.TestCase):
     def setUp(self):
-        self.asset = {"name": "package.tar.gz", "digest": "sha256:" + "a" * 64, "size": 128,
-                      "browser_download_url": "https://github.com/computer-mcp/apple-cli/releases/download/v1.0.0/package.tar.gz"}
+        self.asset = {"name": "Computer-MCP-1.0.0-universal.dmg", "digest": "sha256:" + "a" * 64, "size": 128,
+                      "browser_download_url": "https://github.com/computer-mcp/computer-mcp/releases/download/v1.0.0/Computer-MCP-1.0.0-universal.dmg"}
         self.release = {**release("1.0.0"), "assets": [self.asset]}
 
     def test_only_exact_published_asset_url_is_accepted(self):
-        self.assertEqual(updates.asset_record("computer-mcp/apple-cli", self.release, self.asset["name"])["sha256"], "a" * 64)
-        self.asset["browser_download_url"] = "https://example.com/package.tar.gz"
+        self.assertEqual(updates.asset_record("computer-mcp/computer-mcp", self.release, self.asset["name"])["sha256"], "a" * 64)
+        self.asset["browser_download_url"] = "https://example.com/Computer-MCP-1.0.0-universal.dmg"
         with self.assertRaises(ValueError):
-            updates.asset_record("computer-mcp/apple-cli", self.release, self.asset["name"])
+            updates.asset_record("computer-mcp/computer-mcp", self.release, self.asset["name"])
 
     def test_missing_and_duplicate_assets_are_rejected(self):
         for assets in ([], [self.asset, self.asset]):
             self.release["assets"] = assets
             with self.subTest(assets=len(assets)), self.assertRaises(ValueError):
-                updates.asset_record("computer-mcp/apple-cli", self.release, self.asset["name"])
+                updates.asset_record("computer-mcp/computer-mcp", self.release, self.asset["name"])
 
     def test_unverified_or_unbounded_assets_are_rejected(self):
         for key, value in (("digest", None), ("digest", "sha256:bad"), ("size", 0), ("size", 513 * 1024 * 1024)):
             self.release["assets"] = [{**self.asset, key: value}]
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
-                updates.asset_record("computer-mcp/apple-cli", self.release, self.asset["name"])
-
-
-class AcceptanceAttemptTests(unittest.TestCase):
-    def setUp(self):
-        self.repository = "computer-mcp/apple-cli"
-        self.commit = "a" * 40
-        self.ci = {"repository": self.repository, "run_id": "42", "run_attempt": "1",
-                   "run_url": f"https://github.com/{self.repository}/actions/runs/42"}
-        self.run = {"status": "completed", "conclusion": "success", "head_sha": self.commit,
-                    "path": ".github/workflows/release.yml", "run_attempt": 1, "html_url": self.ci["run_url"]}
-        self.attempt = copy.deepcopy(self.run)
-        self.jobs = {"jobs": [{"name": "build", "status": "completed", "conclusion": "success"}]}
-
-    def accepted(self):
-        with patch.object(updates, "api", side_effect=[self.run, self.attempt, self.jobs]):
-            return updates.accepted_release_run(self.repository, self.ci, self.commit)
-
-    def test_initial_success_requires_the_receipt_build_attempt(self):
-        self.assertEqual(self.accepted(), self.run)
-
-    def test_successful_publication_retry_can_reuse_accepted_build(self):
-        self.run["run_attempt"] = 2
-        self.attempt["conclusion"] = "failure"
-        self.assertEqual(self.accepted()["run_attempt"], 2)
-
-    def test_failed_or_running_publication_is_not_accepted(self):
-        for status, conclusion in (("completed", "failure"), ("in_progress", None)):
-            self.run.update(status=status, conclusion=conclusion)
-            with self.subTest(status=status), self.assertRaises(ValueError):
-                self.accepted()
-
-    def test_failed_missing_or_duplicate_build_is_not_accepted(self):
-        for jobs in ([], [{"name": "build", "status": "completed", "conclusion": "failure"}],
-                     [self.jobs["jobs"][0], self.jobs["jobs"][0]]):
-            with self.subTest(jobs=jobs), patch.object(updates, "api", side_effect=[self.run, self.attempt, {"jobs": jobs}]), self.assertRaises(ValueError):
-                updates.accepted_release_run(self.repository, self.ci, self.commit)
-
-    def test_publication_workflow_cannot_change_source_or_path(self):
-        for key, value in (("head_sha", "b" * 40), ("path", ".github/workflows/ci.yml")):
-            changed = {**self.run, key: value}
-            with self.subTest(key=key), patch.object(updates, "api", return_value=changed), self.assertRaises(ValueError):
-                updates.accepted_release_run(self.repository, self.ci, self.commit)
-
-    def test_build_attempt_identity_cannot_change(self):
-        for key, value in (("head_sha", "b" * 40), ("path", ".github/workflows/ci.yml"), ("run_attempt", 2)):
-            changed = {**self.attempt, key: value}
-            with self.subTest(key=key), patch.object(updates, "api", side_effect=[self.run, changed]), self.assertRaises(ValueError):
-                updates.accepted_release_run(self.repository, self.ci, self.commit)
-
-    def test_receipt_cannot_reference_an_attempt_after_publication(self):
-        self.ci["run_attempt"] = "2"
-        with self.assertRaises(ValueError):
-            self.accepted()
-
-    def test_malformed_receipt_is_rejected_before_network_access(self):
-        for key, value in (("repository", "other/apple-cli"), ("run_id", "0"), ("run_id", "４２"), ("run_attempt", "01"), ("run_attempt", "1/jobs")):
-            with self.subTest(key=key), patch.object(updates, "api") as request, self.assertRaises(ValueError):
-                updates.accepted_release_run(self.repository, {**self.ci, key: value}, self.commit)
-            request.assert_not_called()
+                updates.asset_record("computer-mcp/computer-mcp", self.release, self.asset["name"])
 
 
 class ProposalTests(unittest.TestCase):
@@ -309,9 +248,9 @@ class ProposalTests(unittest.TestCase):
         self.git(base, "init", "--quiet", "-b", "master", str(self.root))
         self.git(self.root, "remote", "add", "origin", str(self.remote))
         self.write_metadata("1.0.0")
-        (self.root / "Formula").mkdir()
-        (self.root / "Formula/apple-cli.rb").write_text("1.0.0\n")
-        (self.root / "Formula/retired.rb").write_text("retired\n")
+        (self.root / "Casks").mkdir()
+        (self.root / "Casks/computer-mcp.rb").write_text("1.0.0\n")
+        (self.root / "Casks/retired.rb").write_text("retired\n")
         self.git(self.root, "add", ".")
         self.git(self.root, "commit", "--quiet", "-m", "Fixture")
         self.git(self.root, "push", "--quiet", "origin", "master")
@@ -330,12 +269,12 @@ class ProposalTests(unittest.TestCase):
 
     def write_metadata(self, version):
         (self.root / "Metadata").mkdir(exist_ok=True)
-        (self.root / "Metadata/apple-cli.json").write_text(json.dumps({"name": "apple-cli", "version": version}) + "\n")
+        (self.root / "Metadata/computer-mcp.json").write_text(json.dumps({"name": "computer-mcp", "version": version}) + "\n")
 
     def stage_update(self):
         self.write_metadata("1.1.0")
-        (self.root / "Formula/apple-cli.rb").write_text("1.1.0\n")
-        (self.root / "Formula/retired.rb").unlink()
+        (self.root / "Casks/computer-mcp.rb").write_text("1.1.0\n")
+        (self.root / "Casks/retired.rb").unlink()
         self.git(self.root, "add", "-A")
 
     def proposal(self):
@@ -383,7 +322,7 @@ class ProposalTests(unittest.TestCase):
         commit = updates.propose(self.BRANCH, self.root)
         self.assertEqual(self.proposal(), commit)
         self.assertIn(commit, self.signed)
-        self.assertEqual(self.git(self.remote, "show", "-s", "--format=%T %P%n%s", commit), f"{tree} {self.head}\nchore: update apple-cli to 1.1.0")
+        self.assertEqual(self.git(self.remote, "show", "-s", "--format=%T %P%n%s", commit), f"{tree} {self.head}\nchore: update computer-mcp to 1.1.0")
         self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), self.head)
 
     def test_unsigned_proposal_is_not_published(self):
@@ -400,7 +339,7 @@ class ProposalTests(unittest.TestCase):
         self.calls.clear()
         self.assertEqual(updates.propose(self.BRANCH, self.root), commit)
         self.assertEqual((self.proposal(), self.calls), (commit, []))
-        self.assertEqual(self.output.read_text(), "title=chore: update apple-cli to 1.1.0\n")
+        self.assertEqual(self.output.read_text(), "title=chore: update computer-mcp to 1.1.0\n")
 
     def test_unsigned_proposal_with_the_same_files_is_replaced(self):
         self.stage_update()

@@ -40,13 +40,15 @@ jobs:
         with:
           token: ${{ github.token }}
       - name: Cache Homebrew Bundler RubyGems
-        if: inputs.candidate-artifact == ''
+        if: inputs.candidate-artifact == '' && hashFiles('Casks/computer-mcp.rb') != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.set-up-homebrew.outputs.gems-path }}
           key: ${{ matrix.os }}-rubygems-${{ steps.set-up-homebrew.outputs.gems-hash }}
-      - run: brew test-bot --only-cleanup-before
-      - run: brew test-bot --only-setup
+      - if: inputs.candidate-artifact != '' || hashFiles('Casks/computer-mcp.rb') != ''
+        run: brew test-bot --only-cleanup-before
+      - if: inputs.candidate-artifact != '' || hashFiles('Casks/computer-mcp.rb') != ''
+        run: brew test-bot --only-setup
       - name: Apply distribution candidate
         if: inputs.candidate-artifact != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -58,33 +60,26 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          for package_directory in Formula Casks Metadata; do
+          for package_directory in Casks Metadata; do
             if [[ -d "$package_directory" ]]; then git add -- "$package_directory"; fi
           done
           if ! git diff --cached --quiet; then git commit -m 'Stage distribution candidate'; fi
       - run: python3 -B -m unittest discover -s tests
-      - name: Trust reviewed packages and fetch the cask
+      - name: Validate tap layout
+        run: python3 -B scripts/release_updates.py validate-layout
+      - name: Trust and fetch the reviewed cask
+        if: hashFiles('Casks/computer-mcp.rb') != ''
         run: |
-          if [[ -f Formula/apple-cli.rb ]]; then brew trust --formula computer-mcp/tap/apple-cli; fi
-          if [[ -f Casks/computer-mcp.rb ]]; then
-            brew trust --cask computer-mcp/tap/computer-mcp
-            brew fetch --cask computer-mcp/tap/computer-mcp
-          fi
+          brew trust --cask computer-mcp/tap/computer-mcp
+          brew fetch --cask computer-mcp/tap/computer-mcp
       - name: Check tap syntax and style on Apple Silicon
-        if: matrix.os == 'xcode-27'
+        if: matrix.os == 'xcode-27' && hashFiles('Casks/computer-mcp.rb') != ''
         run: brew test-bot --only-tap-syntax --tap=computer-mcp/tap
       - name: Check tap syntax and audit on Intel
-        if: matrix.os == 'macos-15-intel'
+        if: matrix.os == 'macos-15-intel' && hashFiles('Casks/computer-mcp.rb') != ''
         run: |
           brew test-bot --only-tap-syntax --stable --tap=computer-mcp/tap
           brew audit --except=installed --tap=computer-mcp/tap
-      - name: Test Apple CLI formula
-        if: matrix.os == 'xcode-27' && hashFiles('Formula/apple-cli.rb') != ''
-        run: |
-          brew test-bot --only-formulae --build-from-source --skip-dependents --testing-formulae=computer-mcp/tap/apple-cli --tap=computer-mcp/tap
-          brew install --formula computer-mcp/tap/apple-cli
-          brew test --verbose computer-mcp/tap/apple-cli
-          python3 -B scripts/verify_installation.py apple-cli
       - name: Test Computer MCP cask
         if: hashFiles('Casks/computer-mcp.rb') != ''
         run: |
